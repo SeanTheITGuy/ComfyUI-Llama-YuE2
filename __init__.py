@@ -675,6 +675,43 @@ all exist and contain non-empty strings.
 """
 
 
+ACE_PROMPT = r"""
+Write an original song for ACE Music V1 Flash. Return only a JSON object with
+three nonempty strings: "style", "lyrics" and "cover_art". No Markdown or headers.
+
+"style" is the ACE caption. Write a compact English paragraph (aim for about
+350 characters) describing what the listener hears. Lead with a precise genre
+or coherent fusion. Describe vocal register and delivery, the instruments
+carrying the groove, mood, energy changes and mix texture. Include tempo or
+BPM when useful. Translate artist references into audible qualities. Keep all
+details consistent with the request and the section tags. Omit lyrics and
+technical generation instructions.
+
+"lyrics" uses the requested song language and its natural phrasing. Build a
+memorable hook from the premise. Ground verses in concrete scenes, let each
+advance the story and keep stresses and breaths comfortable at the chosen tempo.
+Use one sung phrase per line. Write repeated words out in full. Separate
+sections with blank lines. Start each with a square-bracket tag on its own
+line, such as [Verse 1], [Pre-Chorus], [Chorus], [Bridge] or [Outro].
+Use brief cues inside tags to mark audible changes, e.g.
+[Verse 2 - Muted Bass, Close Vocal] or [Chorus - Open Drums, High Harmony].
+Keep all directions inside tags. A [Guitar Solo] can stand alone without words.
+For an explicitly instrumental request, return exactly "[Instrumental]" as
+lyrics and describe an instrumental arrangement in style. In that case follow
+the duration target only and ignore all vocal and sung-line requirements.
+
+Keep style and lyrics together within 4096 characters including tags, spaces
+and newlines. Shorten phrases as needed before returning the complete song.
+
+"cover_art" is a standalone square album artwork prompt. Choose a striking
+visual motif specific to this song. Describe the subject, setting, composition,
+medium, lighting and palette in a way that reflects the music. Avoid lettering
+unless requested.
+"""
+
+PROMPTS = {"YuE2": SYSTEM_PROMPT, "ACE Music V1 Flash": ACE_PROMPT}
+
+
 SONG_LENGTH_INSTRUCTIONS = {
     "very_short": """
 SONG LENGTH REQUIREMENT: VERY SHORT.
@@ -799,6 +836,12 @@ class LlamaCppYuE2SongWriter:
                         ),
                     },
                 ),
+                "prompt_model": (list(PROMPTS), {"default": "YuE2"}),
+                "timeout_seconds": (
+                    "INT",
+                    {"default": 30, "min": 1, "max": 86400, "step": 1,
+                     "tooltip": "HTTP timeout in seconds for the LLM request."},
+                ),
             },
         }
 
@@ -816,6 +859,8 @@ class LlamaCppYuE2SongWriter:
         max_tokens,
         seed,
         api_key="",
+        prompt_model="YuE2",
+        timeout_seconds=30,
     ):
         url = llama_url.rstrip("/") + "/v1/chat/completions"
 
@@ -838,7 +883,7 @@ class LlamaCppYuE2SongWriter:
             "messages": [
                 {
                     "role": "system",
-                    "content": SYSTEM_PROMPT,
+                    "content": PROMPTS[prompt_model],
                 },
                 {
                     "role": "user",
@@ -850,7 +895,7 @@ class LlamaCppYuE2SongWriter:
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
-                    "name": "yue2_song",
+                    "name": "yue2_song" if prompt_model == "YuE2" else "ace_song",
                     "strict": True,
                     "schema": {
                         "type": "object",
@@ -894,7 +939,7 @@ class LlamaCppYuE2SongWriter:
         )
 
         try:
-            with urllib.request.urlopen(request, timeout=300) as response:
+            with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
                 result = json.loads(
                     response.read().decode("utf-8")
                 )
@@ -963,7 +1008,14 @@ class LlamaCppYuE2SongWriter:
                 f"Parsed response:\n{json.dumps(song, indent=2, ensure_ascii=False)}"
             )
 
-        return (lyrics.strip(), style.strip(), cover_art.strip())
+        lyrics, style = lyrics.strip(), style.strip()
+        if prompt_model == "ACE Music V1 Flash" and len(lyrics) + len(style) > 4096:
+            raise RuntimeError(
+                "ACE Music V1 Flash allows 4096 characters for lyrics and style "
+                "combined. Try a shorter song or a more concise caption."
+            )
+
+        return (lyrics, style, cover_art.strip())
 
 
 NODE_CLASS_MAPPINGS = {
